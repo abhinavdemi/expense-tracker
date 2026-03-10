@@ -34,6 +34,11 @@ create table public.categories (
   created_at timestamptz not null default now()
 );
 
+-- Enforce slug uniqueness per user and for system defaults separately
+-- (user_id can be NULL for system defaults; NULLs aren't equal in standard unique constraints)
+create unique index categories_user_slug on public.categories(user_id, slug) where user_id is not null;
+create unique index categories_default_slug on public.categories(slug) where user_id is null;
+
 alter table public.categories enable row level security;
 create policy "categories: read own + defaults" on public.categories
   for select using (user_id = auth.uid() or user_id is null);
@@ -156,9 +161,13 @@ create table public.budgets (
   limit_amount numeric(12,2) not null,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
-  unique (user_id, category_id, month),
-  unique (user_id, month) where category_id is null  -- only one overall budget per month
+  unique (user_id, category_id, month)
 );
+
+-- Partial unique index for overall budgets (category_id IS NULL).
+-- Cannot use WHERE in inline UNIQUE constraints; must be a separate index.
+create unique index budgets_user_month_overall on public.budgets(user_id, month)
+  where category_id is null;
 
 alter table public.budgets enable row level security;
 create policy "budgets: own" on public.budgets using (user_id = auth.uid());
@@ -181,7 +190,8 @@ create table public.notifications (
 create index notifications_user_unread on public.notifications(user_id, is_read, created_at desc);
 
 alter table public.notifications enable row level security;
-create policy "notifications: own" on public.notifications using (user_id = auth.uid());
+create policy "notifications: own" on public.notifications for select using (user_id = auth.uid());
+create policy "notifications: insert own" on public.notifications for insert with check (user_id = auth.uid());
 create policy "notifications: update own" on public.notifications for update using (user_id = auth.uid());
 create policy "notifications: delete own" on public.notifications for delete using (user_id = auth.uid());
 

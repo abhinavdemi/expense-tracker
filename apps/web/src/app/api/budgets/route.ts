@@ -54,17 +54,47 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'month and limit_amount required' }, { status: 400 })
   }
 
-  const { data, error } = await supabase
-    .from('budgets')
-    .upsert({
-      user_id: user.id,
-      category_id: category_id ?? null,
-      month,
-      limit_amount: Number(limit_amount),
-      updated_at: new Date().toISOString(),
-    }, { onConflict: category_id ? 'user_id,category_id,month' : undefined })
-    .select()
-    .single()
+  let data, error
+
+  if (category_id) {
+    // Category budget: upsert using the standard unique constraint
+    ;({ data, error } = await supabase
+      .from('budgets')
+      .upsert({
+        user_id: user.id,
+        category_id,
+        month,
+        limit_amount: Number(limit_amount),
+        updated_at: new Date().toISOString(),
+      }, { onConflict: 'user_id,category_id,month' })
+      .select()
+      .single())
+  } else {
+    // Overall budget: partial unique index (category_id IS NULL) can't be used with PostgREST
+    // onConflict, so we do a manual upsert.
+    const { data: existing } = await supabase
+      .from('budgets')
+      .select('id')
+      .eq('user_id', user.id)
+      .eq('month', month)
+      .is('category_id', null)
+      .maybeSingle()
+
+    if (existing) {
+      ;({ data, error } = await supabase
+        .from('budgets')
+        .update({ limit_amount: Number(limit_amount), updated_at: new Date().toISOString() })
+        .eq('id', existing.id)
+        .select()
+        .single())
+    } else {
+      ;({ data, error } = await supabase
+        .from('budgets')
+        .insert({ user_id: user.id, category_id: null, month, limit_amount: Number(limit_amount) })
+        .select()
+        .single())
+    }
+  }
 
   if (error) return NextResponse.json({ error: error.message }, { status: 500 })
   return NextResponse.json(data, { status: 201 })
